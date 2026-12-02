@@ -1,6 +1,9 @@
 {
   "name": "pi-extensions",
   "private": "true",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "devDependencies": {
     "@earendil-works/pi-agent-core": "^1.6.1",
     "@earendil-works/pi-ai": "^1.6.1",
