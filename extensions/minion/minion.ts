@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { ReportProgressTool } from "./agent_tools/minion_report_progress";
 
+type MinionReply = { status: "fulfilled" | "cancelled" | "truncated"; text: string };
 type MinionResult = AgentToolResult<{ id: string }>;
 
 export class Minion {
@@ -40,7 +41,7 @@ export class Minion {
 
   execute(prompt: string, signal?: AbortSignal): MinionRun {
     if (this.#activeRun?.isRunning) {
-      throw new Error(`Minion ${this.id} is busy.`);
+      throw new Error(`Minion ${this.id} is busy. Wait with minion_status or use minion_cancel.`);
     }
 
     this.#progress.reset();
@@ -53,26 +54,37 @@ export class Minion {
     this.#agent.abort();
   }
 
-  async #runPrompt(prompt: string, signal?: AbortSignal): Promise<string> {
+  async #runPrompt(prompt: string, signal?: AbortSignal): Promise<MinionReply> {
     signal?.throwIfAborted();
 
     using _ = signal ? addAbortListener(signal, () => this.#agent.abort()) : undefined;
 
-    await this.#agent.prompt(prompt);
-    // not sure what prompt() does on an abort, let's make sure something throws at least
+    const done = this.#agent.prompt(prompt);
+    // Capture the run signal before the agent clears it on completion.
+    const runSignal = this.#agent.signal;
+    await done;
     signal?.throwIfAborted();
 
     const reply = this.#agent.state.messages.findLast((message) => message.role === "assistant");
-    if (reply?.stopReason === "error" || reply?.stopReason === "aborted") {
+    if (runSignal?.aborted || reply?.stopReason === "aborted") {
+      return { status: "cancelled", text: "Run cancelled. Use minion_prompt to continue." };
+    }
+    if (reply?.stopReason === "error") {
       throw new Error(reply.errorMessage ?? `Minion run ${reply.stopReason}.`);
     }
 
     const text = reply ? contentText(reply.content).trim() : undefined;
+    if (reply?.stopReason === "length") {
+      return {
+        status: "truncated",
+        text: `Output token limit reached. Use minion_prompt to continue.${text ? `\n\n${text}` : ""}`,
+      };
+    }
     if (!text) {
       throw new Error(this.#agent.state.errorMessage ?? "Minion did not return a text reply.");
     }
 
-    return text;
+    return { status: "fulfilled", text };
   }
 
   get activeRun(): MinionRun | undefined {
@@ -83,10 +95,10 @@ export class Minion {
 export class MinionRun {
   #minionId: string;
   #promise: Promise<void>;
-  #result: PromiseSettledResult<string> | undefined;
+  #result: PromiseSettledResult<MinionReply> | undefined;
   #progress: ReportProgressTool;
 
-  constructor(minionId: string, progress: ReportProgressTool, promise: Promise<string>) {
+  constructor(minionId: string, progress: ReportProgressTool, promise: Promise<MinionReply>) {
     this.#minionId = minionId;
     this.#progress = progress;
     this.#promise = Promise.allSettled([promise]).then(([result]) => {
@@ -96,14 +108,15 @@ export class MinionRun {
 
   asToolResult(): MinionResult {
     if (this.result) {
+      const status = this.result.status === "fulfilled" ? this.result.value.status : this.result.status;
       return {
         content: [
           this.#text(
-            mapOf("Result status", this.result.status),
-            this.result.status === "fulfilled" ? this.result.value : String(this.result.reason ?? "No error message")
+            mapOf("Result status", status),
+            this.result.status === "fulfilled" ? this.result.value.text : String(this.result.reason ?? "No error message")
           ),
         ],
-        isError: this.result.status === "rejected",
+        isError: status === "rejected" || status === "truncated",
         details: { id: this.#minionId },
       };
     } else {
@@ -132,7 +145,19 @@ export class MinionRun {
     return this.#promise;
   }
 
-  get result(): PromiseSettledResult<string> | undefined {
+  async wait(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (!signal || !this.isRunning) {
+      return this.#promise;
+    }
+
+    // This signal belongs to the waiter, not the minion.
+    const aborted = Promise.withResolvers<never>();
+    using _ = addAbortListener(signal, () => aborted.reject(signal.reason));
+    await Promise.race([this.#promise, aborted.promise]);
+  }
+
+  get result(): PromiseSettledResult<MinionReply> | undefined {
     return this.#result;
   }
 
