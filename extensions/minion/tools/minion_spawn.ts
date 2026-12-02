@@ -45,7 +45,7 @@ export class MinionSpawnTool implements ToolDefinition<typeof parameters> {
   public readonly name = MinionSpawnTool.TOOL_NAME;
   public readonly label = "Start minion";
   public readonly description =
-    "Delegate a self-contained task to a Pi agent. Wait for its final reply, or run it in the background and poll minion_status.";
+    "Delegate a self-contained task to a Pi agent. Wait for its final reply, or run it in the background and collect the reply with minion_status.";
 
   public readonly parameters = parameters;
 

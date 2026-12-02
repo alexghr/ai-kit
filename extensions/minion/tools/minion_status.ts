@@ -11,7 +11,13 @@ import { Type } from "typebox";
 import { Minion } from "../minion";
 
 const parameters = Type.Object({
-  id: Type.String({ description: "The minion ID to prompt." }),
+  id: Type.String({ description: "The minion ID to check." }),
+  wait: Type.Optional(
+    Type.Boolean({
+      description: "Wait for this run to finish. Interrupting the wait does not cancel the minion.",
+      default: false,
+    }),
+  ),
 });
 
 export class MinionStatusTool implements ToolDefinition<typeof parameters> {
@@ -21,7 +27,7 @@ export class MinionStatusTool implements ToolDefinition<typeof parameters> {
   public readonly name = MinionStatusTool.TOOL_NAME;
   public readonly label = "Minion status";
   public readonly description =
-    "Check a minion without waiting. Returns its final reply if finished or its last progress report.";
+    "Get the latest progress or final reply. Set wait to true to collect the result without polling.";
 
   public readonly parameters = parameters;
 
@@ -47,6 +53,9 @@ export class MinionStatusTool implements ToolDefinition<typeof parameters> {
 
     const run = minion.activeRun;
     if (run) {
+      if (args.wait) {
+        await run.wait(signal);
+      }
       return run.asToolResult();
     }
 
