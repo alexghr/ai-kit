@@ -1,95 +1,219 @@
 import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { discoverAndLoadExtensions } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { createJiti } from "jiti";
 
-// Load the registered tools through Pi, but let each test finish the model's reply on demand.
-async function harness() {
-  const entry = fileURLToPath(new URL("../extensions/minion/index.ts", import.meta.url));
-  const { extensions, errors, runtime } = await discoverAndLoadExtensions(
-    [entry],
-    import.meta.dirname,
-    import.meta.dirname,
+const jiti = createJiti(import.meta.url);
+const { MinionSpawnTool } = await jiti.import("../extensions/minion/tools/minion_spawn.ts");
+const { MinionPromptTool } = await jiti.import("../extensions/minion/tools/minion_prompt.ts");
+const { MinionStatusTool } = await jiti.import("../extensions/minion/tools/minion_status.ts");
+const { MinionCancelTool } = await jiti.import("../extensions/minion/tools/minion_cancel.ts");
+const { AgentSessionFactory } = await jiti.import("../extensions/minion/session.ts");
+const { MinionRegistry } = await jiti.import("../extensions/minion/minion_registry.ts");
+
+const MINION_ENTRY = fileURLToPath(new URL("../extensions/minion/index.ts", import.meta.url));
+
+// Use real AgentSessions with a controllable provider. No model or MCP network calls are made.
+async function harness(t) {
+  const root = await mkdtemp(join(tmpdir(), "pi-minion-test-"));
+  const cwd = join(root, "work");
+  const agentDir = join(root, "agent");
+  await mkdir(cwd);
+  await mkdir(agentDir);
+
+  const mcpServerPath = join(root, "mcp-server.mjs");
+  await writeFile(
+    mcpServerPath,
+    `import readline from "node:readline";
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.on("close", () => process.exit(0));
+      rl.on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.id === undefined) return;
+        let result;
+        switch (message.method) {
+          case "initialize":
+            result = {
+              protocolVersion: message.params.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: "test", version: "1.0.0" },
+            };
+            break;
+          case "ping":
+            result = {};
+            break;
+          case "tools/list":
+            result = {
+              tools: [
+                {
+                  name: "echo",
+                  description: "Echo text.",
+                  inputSchema: {
+                    type: "object",
+                    properties: { text: { type: "string" } },
+                    required: ["text"],
+                  },
+                  annotations: { readOnlyHint: true },
+                },
+                {
+                  name: "delete",
+                  description: "Delete things.",
+                  inputSchema: { type: "object", properties: {} },
+                  annotations: { readOnlyHint: false, destructiveHint: true },
+                },
+              ],
+            };
+            break;
+          case "tools/call":
+            result = {
+              content: [{ type: "text", text: "mcp " + message.params.name + ": " + (message.params.arguments?.text ?? "done") }],
+              isError: false,
+            };
+            break;
+          default:
+            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" } }) + "\\n");
+            return;
+        }
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) + "\\n");
+      });`,
   );
-  assert.deepEqual(errors, []);
-  const model = { api: "test", provider: "test", id: "test" };
-  let request = Promise.withResolvers();
-  // Two MCP tools from the parent session, one read-only and one destructive.
-  const mcpTools = [
-    {
-      name: "mcp__test__echo",
-      label: "test/echo",
-      description: "Echo text.",
-      parameters: {
-        type: "object",
-        properties: { text: { type: "string" } },
-        required: ["text"],
-      },
-      annotations: { readOnlyHint: true, destructiveHint: false },
-      async execute() {
-        throw new Error("MCP tools must be called through ctx.executeTool");
-      },
-    },
-    {
-      name: "mcp__test__delete",
-      label: "test/delete",
-      description: "Delete things.",
-      parameters: { type: "object", properties: {} },
-      annotations: { readOnlyHint: false, destructiveHint: true },
-      async execute() {
-        throw new Error("MCP tools must be called through ctx.executeTool");
-      },
-    },
-  ];
-  const ctx = {
-    cwd: import.meta.dirname,
-    model,
-    tools: mcpTools,
-    async executeTool(name, args) {
-      return {
-        toolCall: { type: "toolCall", id: "call/0", name, arguments: args },
-        result: {
-          content: [{ type: "text", text: `echo: ${args.text}` }],
-          details: { tool: name },
+  const extensionPath = join(root, "test-tools.js");
+  await writeFile(
+    extensionPath,
+    `export default function(pi) {
+      pi.registerTool({
+        name: "needs_permission",
+        label: "Needs permission",
+        description: "A tool guarded by a confirmation prompt.",
+        parameters: { type: "object", properties: {} },
+        async execute() {
+          return { content: [{ type: "text", text: "allowed" }], details: {} };
         },
-        isError: false,
-      };
-    },
-    modelRegistry: {
-      streamSimple(_, context, { signal }) {
-        const stream = createAssistantMessageEventStream();
-        request.resolve({
-          context,
-          signal,
-          finish(stopReason, content = "") {
-            stream.end({
-              role: "assistant",
-              api: model.api,
-              provider: model.provider,
-              model: model.id,
-              content: typeof content === "string" ? [{ type: "text", text: content }] : content,
-              stopReason,
-              timestamp: Date.now(),
-            });
+      });
+      pi.on("tool_call", async (event, ctx) => {
+        if (event.toolName !== "needs_permission") return;
+        const allowed = await ctx.ui.confirm("Permission", "Allow this tool?");
+        if (!allowed) {
+          return { block: true, reason: "Permission denied by non-interactive minion" };
+        }
+      });
+    }`,
+  );
+
+  const model = {
+    api: "test",
+    provider: "test",
+    id: "test",
+    name: "Test model",
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128_000,
+    maxTokens: 16_384,
+  };
+  let request = Promise.withResolvers();
+  let activeRequest;
+  const provider = {
+    id: "test",
+    name: "Test",
+    auth: { apiKey: { name: "Test", resolve: async () => ({ auth: {} }) } },
+    getModels: () => [model],
+    stream: streamSimple,
+    streamSimple,
+  };
+
+  function streamSimple(_model, context, options) {
+    const stream = createAssistantMessageEventStream();
+    const current = {
+      context,
+      signal: options?.signal,
+      finish(stopReason, content = "") {
+        if (activeRequest === current) {
+          activeRequest = undefined;
+        }
+        stream.end({
+          role: "assistant",
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          content: typeof content === "string" ? [{ type: "text", text: content }] : content,
+          stopReason,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           },
+          timestamp: Date.now(),
         });
-        return stream;
       },
+    };
+    activeRequest = current;
+    request.resolve(current);
+    return stream;
+  }
+
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(agentDir, "auth.json"),
+    modelsPath: null,
+    refreshOnCreate: false,
+  });
+  modelRuntime.registerNativeProvider(provider);
+  await modelRuntime.refresh({ allowNetwork: false });
+
+  const sessionFactory = new AgentSessionFactory(MINION_ENTRY, {
+    agentDir,
+    modelRuntime,
+    // Include the entry itself to verify that recursive delegation is filtered out.
+    additionalExtensionPaths: [MINION_ENTRY, extensionPath],
+    loadMcpConfig: () => ({
+      servers: [
+        {
+          name: "test",
+          config: {
+            command: process.execPath,
+            args: [mcpServerPath],
+            exposure: "direct",
+          },
+          source: mcpServerPath,
+        },
+      ],
+      errors: [],
+    }),
+  });
+  const minions = new MinionRegistry(sessionFactory);
+  const tools = [
+    new MinionSpawnTool(minions),
+    new MinionPromptTool(minions),
+    new MinionStatusTool(minions),
+    new MinionCancelTool(minions),
+  ];
+  const toolRegistry = new Map(tools.map((tool) => [tool.name, tool]));
+  const ctx = {
+    cwd,
+    model,
+    modelRegistry: {
+      getAll: () => [model],
+      getProvider: () => provider,
     },
   };
-  // The spawn tool reads MCP annotations through `pi.getAllTools()`, which is backed by the runtime.
-  runtime.getAllTools = () =>
-    mcpTools.map(({ name, label, description, parameters, annotations }) => ({
-      name,
-      label,
-      description,
-      parameters,
-      annotations,
-    }));
+
+  t.after(async () => {
+    activeRequest?.finish("aborted");
+    await minions.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+
   return {
     call(name, args, signal) {
-      return extensions[0].tools.get(name).definition.execute("call", args, signal, undefined, ctx);
+      return toolRegistry.get(name).execute("call", args, signal, undefined, ctx);
     },
     async nextRequest() {
       const current = await request.promise;
@@ -99,8 +223,8 @@ async function harness() {
   };
 }
 
-test("a status wait can be interrupted without cancelling the background run or other waiters", async () => {
-  const { call, nextRequest } = await harness();
+test("a status wait can be interrupted without cancelling the background run or other waiters", async (t) => {
+  const { call, nextRequest } = await harness(t);
   const owner = new AbortController();
   const start = await call("minion_start", { prompt: "task", background: true }, owner.signal);
   const { id } = start.details;
@@ -122,8 +246,8 @@ test("a status wait can be interrupted without cancelling the background run or 
   assert.deepEqual(await call("minion_cancel", { id }), result);
 });
 
-test("cancel stops only this run, waits for it to settle, and preserves the conversation", async () => {
-  const { call, nextRequest } = await harness();
+test("cancel stops only this run, waits for it to settle, and preserves the conversation", async (t) => {
+  const { call, nextRequest } = await harness(t);
   const {
     details: { id },
   } = await call("minion_start", { prompt: "remember cedar", background: true });
@@ -147,20 +271,21 @@ test("cancel stops only this run, waits for it to settle, and preserves the conv
   assert.match((await followUp).content[0].text, /Result status: fulfilled/);
 });
 
-test("read-only minions only get MCP tools annotated read-only", async () => {
-  const { call, nextRequest } = await harness();
+test("minions use native MCP without parent proxies or recursive delegation", async (t) => {
+  const { call, nextRequest } = await harness(t);
   const start = call("minion_start", { prompt: "check the dashboard", background: true });
   const first = await nextRequest();
-  const declared = JSON.stringify(first.context.messages);
+  const declared = JSON.stringify(first.context);
   assert.match(declared, /mcp__test__echo/);
-  assert.doesNotMatch(declared, /mcp__test__delete/);
+  assert.match(declared, /mcp__test__delete/);
+  assert.match(declared, /minion_report_progress/);
+  assert.doesNotMatch(declared, /minion_start/);
 
   first.finish("toolUse", [
     { type: "toolCall", id: "call-1", name: "mcp__test__echo", arguments: { text: "hi" } },
   ]);
   const second = await nextRequest();
-  // The tool result comes from ctx.executeTool, so the call ran through the session pipeline.
-  assert.match(JSON.stringify(second.context.messages), /echo: hi/);
+  assert.match(JSON.stringify(second.context.messages), /mcp echo: hi/);
 
   second.finish("stop", "done");
   const result = await start;
@@ -170,13 +295,22 @@ test("read-only minions only get MCP tools annotated read-only", async () => {
   );
 });
 
-test("writable minions get every MCP tool", async () => {
-  const { call, nextRequest } = await harness();
-  const start = call("minion_start", { prompt: "clean up", readOnly: false, background: true });
-  const request = await nextRequest();
-  assert.match(JSON.stringify(request.context.messages), /mcp__test__delete/);
+test("permission prompts are denied in non-interactive minions", async (t) => {
+  const { call, nextRequest } = await harness(t);
+  const start = call("minion_start", { prompt: "clean up", background: true });
+  const first = await nextRequest();
+  assert.match(JSON.stringify(first.context), /needs_permission/);
 
-  request.finish("stop", "done");
+  first.finish("toolUse", [
+    { type: "toolCall", id: "call-1", name: "needs_permission", arguments: {} },
+  ]);
+  const second = await nextRequest();
+  assert.match(
+    JSON.stringify(second.context.messages),
+    /Permission denied by non-interactive minion/,
+  );
+
+  second.finish("stop", "done");
   const result = await start;
   assert.match(
     (await call("minion_status", { id: result.details.id, wait: true })).content[0].text,
@@ -185,8 +319,8 @@ test("writable minions get every MCP tool", async () => {
 });
 
 for (const partial of ["unfinished sentence", ""]) {
-  test(`token limit is reported as truncated, including with ${partial ? "partial" : "no"} text`, async () => {
-    const { call, nextRequest } = await harness();
+  test(`token limit is reported as truncated, including with ${partial ? "partial" : "no"} text`, async (t) => {
+    const { call, nextRequest } = await harness(t);
     const start = call("minion_start", { prompt: "task" });
     (await nextRequest()).finish("length", partial);
     const result = await start;

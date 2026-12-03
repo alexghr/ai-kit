@@ -1,7 +1,7 @@
 import type { AgentToolParams } from "@earendil-works/pi-agent-core";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { Minion } from "../minion";
+import type { MinionRegistry } from "../minion_registry";
 
 const parameters = Type.Object({
   id: Type.String({ description: "The minion ID to cancel." }),
@@ -17,10 +17,10 @@ export class MinionCancelTool implements ToolDefinition<typeof parameters> {
     "Stop the current run and wait for it to settle. Keeps the conversation for minion_prompt. If already finished, returns its existing result.";
   public readonly parameters = parameters;
 
-  #minionRegistry: Map<string, Minion>;
+  #minions: MinionRegistry;
 
-  public constructor(minionRegistry: Map<string, Minion>) {
-    this.#minionRegistry = minionRegistry;
+  public constructor(minions: MinionRegistry) {
+    this.#minions = minions;
   }
 
   async execute(
@@ -29,7 +29,7 @@ export class MinionCancelTool implements ToolDefinition<typeof parameters> {
     signal?: AbortSignal,
   ) {
     signal?.throwIfAborted();
-    const minion = this.#minionRegistry.get(id);
+    const minion = this.#minions.get(id);
     if (!minion) {
       throw new Error(`Minion ${id} not found`);
     }

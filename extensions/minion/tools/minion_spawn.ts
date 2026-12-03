@@ -1,21 +1,12 @@
 import {
-  AgentTool,
   AgentToolParams,
   AgentToolResult,
   AgentToolUpdateCallback,
 } from "@earendil-works/pi-agent-core";
 import { Model } from "@earendil-works/pi-ai";
-import {
-  createCodingTools,
-  createReadOnlyTools,
-  ExtensionAPI,
-  ExtensionToolContext,
-  ToolDefinition,
-  ToolInfo,
-} from "@earendil-works/pi-coding-agent";
+import { ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { Minion } from "../minion";
-import { createMcpToolProxies } from "../session_tools";
+import type { MinionRegistry } from "../minion_registry";
 
 const parameters = Type.Object({
   prompt: Type.String({ description: "Initial task instructions for the minion." }),
@@ -26,13 +17,6 @@ const parameters = Type.Object({
     Type.Enum(["off", "low", "medium", "high"], {
       description: "Thinking effort; off if omitted.",
       default: "off",
-    }),
-  ),
-  readOnly: Type.Optional(
-    Type.Boolean({
-      description:
-        "Whether to leave out file-writing tools (bash/edit/write) and MCP tools not annotated read-only. True if omitted.",
-      default: true,
     }),
   ),
   background: Type.Optional(
@@ -50,16 +34,14 @@ export class MinionSpawnTool implements ToolDefinition<typeof parameters> {
   public readonly name = MinionSpawnTool.TOOL_NAME;
   public readonly label = "Start minion";
   public readonly description =
-    "Delegate a self-contained task to a Pi agent. It gets the parent session's MCP tools, limited to read-only ones unless readOnly is false. Wait for its final reply, or run it in the background and collect the reply with minion_status.";
+    "Delegate a self-contained task to an autonomous Pi agent with standard coding tools, configured extensions, and MCP servers. Wait for its final reply, or run it in the background and collect the reply with minion_status. Permission prompts are denied.";
 
   public readonly parameters = parameters;
 
-  #minionRegistry: Map<string, Minion>;
-  #pi: ExtensionAPI;
+  #minions: MinionRegistry;
 
-  public constructor(pi: ExtensionAPI, minionRegistry: Map<string, Minion>) {
-    this.#minionRegistry = minionRegistry;
-    this.#pi = pi;
+  public constructor(minions: MinionRegistry) {
+    this.#minions = minions;
   }
 
   async execute(
@@ -72,18 +54,14 @@ export class MinionSpawnTool implements ToolDefinition<typeof parameters> {
     signal?.throwIfAborted();
 
     args.thinkingLevel ??= "off";
-    args.readOnly ??= true;
     args.background ??= false;
 
-    const tools = [
-      ...(args.readOnly ? createReadOnlyTools(ctx.cwd) : createCodingTools(ctx.cwd)),
-      // need to call getAllTools at execution time, not load (e.g. in index.ts)
-      ...createMcpToolProxies(ctx, this.#pi.getAllTools(), args.readOnly),
-    ];
-
     const model = resolveModel(args.model, ctx);
-    const minion = new Minion(model, args.thinkingLevel, ctx.modelRegistry, tools);
-    this.#minionRegistry.set(minion.id, minion);
+    const minion = await this.#minions.create({
+      ctx,
+      model,
+      thinkingLevel: args.thinkingLevel,
+    });
 
     const run = minion.execute(args.prompt, args.background ? undefined : signal);
     if (!args.background) {

@@ -1,42 +1,46 @@
-import {
-  Agent,
-  type AgentToolResult,
-  type AgentTool,
-  type ThinkingLevel,
-} from "@earendil-works/pi-agent-core";
-import { contentText, TextContent, type Model } from "@earendil-works/pi-ai";
-import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { type AgentToolResult } from "@earendil-works/pi-agent-core";
+import { contentText, type AssistantMessage, TextContent } from "@earendil-works/pi-ai";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { ReportProgressTool } from "./agent_tools/minion_report_progress";
+import {
+  disposeAgentSession,
+  type CreateMinionSessionOptions,
+  type MinionSessionFactory,
+} from "./session";
 
 type MinionReply = { status: "fulfilled" | "cancelled" | "truncated"; text: string };
 type MinionResult = AgentToolResult<{ id: string }>;
+export type CreateMinionOptions = Omit<CreateMinionSessionOptions, "progress">;
 
 export class Minion {
-  static readonly SYSTEM_PROMPT = `You are a Pi subagent. Complete the delegated task and give a concise final reply to the parent agent. Use ${ReportProgressTool.TOOL_NAME} at meaningful milestones. You do not have the parent conversation.`;
-
   public readonly id = randomUUID();
 
-  #agent: Agent;
-  #progress = new ReportProgressTool();
+  #session: AgentSession;
+  #progress: ReportProgressTool;
   #activeRun: MinionRun | undefined;
+  #abortRequested = false;
+  #lastAssistantMessage: AssistantMessage | undefined;
+  #disposePromise: Promise<void> | undefined;
 
-  constructor(
-    model: Model<any>,
-    thinkingLevel: ThinkingLevel | undefined,
-    modelRegistry: ModelRegistry,
-    tools: AgentTool<any, any>[],
-  ) {
-    this.#agent = new Agent({
-      initialState: {
-        model,
-        thinkingLevel: thinkingLevel,
-        systemPrompt: Minion.SYSTEM_PROMPT,
-        tools: tools.concat([this.#progress]),
-      },
-      streamFn: (model, context, options) => modelRegistry.streamSimple(model, context, options),
+  private constructor(session: AgentSession, progress: ReportProgressTool) {
+    this.#session = session;
+    this.#progress = progress;
+    session.subscribe((event) => {
+      if (event.type === "message_end" && event.message.role === "assistant") {
+        this.#lastAssistantMessage = event.message;
+      }
     });
+  }
+
+  static async create(
+    sessionFactory: MinionSessionFactory,
+    options: CreateMinionOptions,
+  ): Promise<Minion> {
+    const progress = new ReportProgressTool();
+    const session = await sessionFactory.create({ ...options, progress });
+    return new Minion(session, progress);
   }
 
   execute(prompt: string, signal?: AbortSignal): MinionRun {
@@ -45,28 +49,38 @@ export class Minion {
     }
 
     this.#progress.reset();
+    this.#abortRequested = false;
     this.#activeRun = new MinionRun(this.id, this.#progress, this.#runPrompt(prompt, signal));
 
     return this.#activeRun;
   }
 
   abort(): void {
-    this.#agent.abort();
+    this.#abortRequested = true;
+    void this.#session.abort().catch(() => undefined);
+  }
+
+  dispose(): Promise<void> {
+    return (this.#disposePromise ??= disposeAgentSession(
+      this.#session,
+      this.#session.modelRuntime,
+    ));
   }
 
   async #runPrompt(prompt: string, signal?: AbortSignal): Promise<MinionReply> {
     signal?.throwIfAborted();
 
-    using _ = signal ? addAbortListener(signal, () => this.#agent.abort()) : undefined;
+    using _ = signal ? addAbortListener(signal, () => this.abort()) : undefined;
 
-    const done = this.#agent.prompt(prompt);
-    // Capture the run signal before the agent clears it on completion.
-    const runSignal = this.#agent.signal;
-    await done;
+    this.#lastAssistantMessage = undefined;
+    await this.#session.prompt(prompt, {
+      expandPromptTemplates: false,
+      source: "extension",
+    });
     signal?.throwIfAborted();
 
-    const reply = this.#agent.state.messages.findLast((message) => message.role === "assistant");
-    if (runSignal?.aborted || reply?.stopReason === "aborted") {
+    const reply = this.#lastAssistantMessage as AssistantMessage | undefined;
+    if (this.#abortRequested || reply?.stopReason === "aborted") {
       return { status: "cancelled", text: "Run cancelled. Use minion_prompt to continue." };
     }
     if (reply?.stopReason === "error") {
@@ -81,7 +95,7 @@ export class Minion {
       };
     }
     if (!text) {
-      throw new Error(this.#agent.state.errorMessage ?? "Minion did not return a text reply.");
+      throw new Error("Minion did not return a text reply.");
     }
 
     return { status: "fulfilled", text };
