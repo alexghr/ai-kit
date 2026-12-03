@@ -7,6 +7,7 @@ import { MinionPromptTool } from "./tools/minion_prompt";
 import { MinionSpawnTool } from "./tools/minion_spawn";
 import { MinionStatusTool } from "./tools/minion_status";
 import { MinionDestroyTool } from "./tools/minion_destroy";
+import { MinionListTool } from "./tools/minion_list";
 
 export default function (pi: ExtensionAPI) {
   const minions = new MinionRegistry(new AgentSessionFactory(fileURLToPath(import.meta.url)));
@@ -18,4 +19,5 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool(new MinionStatusTool(minions));
   pi.registerTool(new MinionCancelTool(minions));
   pi.registerTool(new MinionDestroyTool(minions));
+  pi.registerTool(new MinionListTool(minions));
 }

@@ -22,6 +22,7 @@ export class Minion {
   #activeRun: MinionRun | undefined;
   #abortRequested = false;
   #lastAssistantMessage: AssistantMessage | undefined;
+  #lastPrompt: string | undefined;
   #disposePromise: Promise<void> | undefined;
 
   private constructor(session: AgentSession, progress: ReportProgressTool) {
@@ -50,6 +51,7 @@ export class Minion {
 
     this.#progress.reset();
     this.#abortRequested = false;
+    this.#lastPrompt = prompt;
     this.#activeRun = new MinionRun(this.id, this.#progress, this.#runPrompt(prompt, signal));
 
     return this.#activeRun;
@@ -108,6 +110,14 @@ export class Minion {
 
   get activeRun(): MinionRun | undefined {
     return this.#activeRun;
+  }
+
+  get status(): string {
+    return this.#activeRun?.status ?? "idle";
+  }
+
+  get lastPrompt(): string | undefined {
+    return this.#lastPrompt;
   }
 }
 
@@ -168,13 +178,12 @@ export class MinionRun {
     this.#destroyed = true;
   }
 
-  get #status(): string {
+  get status(): string {
     if (this.#destroyed) {
       return "destroyed";
     }
     return this.isRunning ? "running" : "idle";
   }
-
   get promise(): Promise<void> {
     return this.#promise;
   }
@@ -196,7 +205,7 @@ export class MinionRun {
   }
 
   #text(meta: Map<string, string>, ...parts: string[]): TextContent {
-    let text = [`Minion ID: ${this.#minionId}`, `Minion status: ${this.#status}`].join("\n");
+    let text = [`Minion ID: ${this.#minionId}`, `Minion status: ${this.status}`].join("\n");
 
     for (const [key, value] of meta) {
       text += "\n";
