@@ -7,7 +7,7 @@ import { discoverAndLoadExtensions } from "@earendil-works/pi-coding-agent";
 // Load the registered tools through Pi, but let each test finish the model's reply on demand.
 async function harness() {
   const entry = fileURLToPath(new URL("../extensions/minion/index.ts", import.meta.url));
-  const { extensions, errors } = await discoverAndLoadExtensions(
+  const { extensions, errors, runtime } = await discoverAndLoadExtensions(
     [entry],
     import.meta.dirname,
     import.meta.dirname,
@@ -15,22 +15,60 @@ async function harness() {
   assert.deepEqual(errors, []);
   const model = { api: "test", provider: "test", id: "test" };
   let request = Promise.withResolvers();
+  // Two MCP tools from the parent session, one read-only and one destructive.
+  const mcpTools = [
+    {
+      name: "mcp__test__echo",
+      label: "test/echo",
+      description: "Echo text.",
+      parameters: {
+        type: "object",
+        properties: { text: { type: "string" } },
+        required: ["text"],
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      async execute() {
+        throw new Error("MCP tools must be called through ctx.executeTool");
+      },
+    },
+    {
+      name: "mcp__test__delete",
+      label: "test/delete",
+      description: "Delete things.",
+      parameters: { type: "object", properties: {} },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      async execute() {
+        throw new Error("MCP tools must be called through ctx.executeTool");
+      },
+    },
+  ];
   const ctx = {
     cwd: import.meta.dirname,
     model,
+    tools: mcpTools,
+    async executeTool(name, args) {
+      return {
+        toolCall: { type: "toolCall", id: "call/0", name, arguments: args },
+        result: {
+          content: [{ type: "text", text: `echo: ${args.text}` }],
+          details: { tool: name },
+        },
+        isError: false,
+      };
+    },
     modelRegistry: {
       streamSimple(_, context, { signal }) {
         const stream = createAssistantMessageEventStream();
         request.resolve({
           context,
           signal,
-          finish(stopReason, text = "") {
+          finish(stopReason, content = "") {
             stream.end({
               role: "assistant",
               api: model.api,
               provider: model.provider,
               model: model.id,
-              content: [{ type: "text", text }],
+              content: typeof content === "string" ? [{ type: "text", text: content }] : content,
               stopReason,
               timestamp: Date.now(),
             });
@@ -40,6 +78,15 @@ async function harness() {
       },
     },
   };
+  // The spawn tool reads MCP annotations through `pi.getAllTools()`, which is backed by the runtime.
+  runtime.getAllTools = () =>
+    mcpTools.map(({ name, label, description, parameters, annotations }) => ({
+      name,
+      label,
+      description,
+      parameters,
+      annotations,
+    }));
   return {
     call(name, args, signal) {
       return extensions[0].tools.get(name).definition.execute("call", args, signal, undefined, ctx);
@@ -98,6 +145,43 @@ test("cancel stops only this run, waits for it to settle, and preserves the conv
   assert.equal(second.signal.aborted, false);
   second.finish("stop", "continued");
   assert.match((await followUp).content[0].text, /Result status: fulfilled/);
+});
+
+test("read-only minions only get MCP tools annotated read-only", async () => {
+  const { call, nextRequest } = await harness();
+  const start = call("minion_start", { prompt: "check the dashboard", background: true });
+  const first = await nextRequest();
+  const declared = JSON.stringify(first.context.messages);
+  assert.match(declared, /mcp__test__echo/);
+  assert.doesNotMatch(declared, /mcp__test__delete/);
+
+  first.finish("toolUse", [
+    { type: "toolCall", id: "call-1", name: "mcp__test__echo", arguments: { text: "hi" } },
+  ]);
+  const second = await nextRequest();
+  // The tool result comes from ctx.executeTool, so the call ran through the session pipeline.
+  assert.match(JSON.stringify(second.context.messages), /echo: hi/);
+
+  second.finish("stop", "done");
+  const result = await start;
+  assert.match(
+    (await call("minion_status", { id: result.details.id, wait: true })).content[0].text,
+    /done$/,
+  );
+});
+
+test("writable minions get every MCP tool", async () => {
+  const { call, nextRequest } = await harness();
+  const start = call("minion_start", { prompt: "clean up", readOnly: false, background: true });
+  const request = await nextRequest();
+  assert.match(JSON.stringify(request.context.messages), /mcp__test__delete/);
+
+  request.finish("stop", "done");
+  const result = await start;
+  assert.match(
+    (await call("minion_status", { id: result.details.id, wait: true })).content[0].text,
+    /done$/,
+  );
 });
 
 for (const partial of ["unfinished sentence", ""]) {

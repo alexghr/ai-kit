@@ -3,10 +3,7 @@ import {
   AgentToolResult,
   AgentToolUpdateCallback,
 } from "@earendil-works/pi-agent-core";
-import {
-  ExtensionToolContext,
-  ToolDefinition
-} from "@earendil-works/pi-coding-agent";
+import { ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Minion } from "../minion";
 
@@ -27,8 +24,7 @@ export class MinionPromptTool implements ToolDefinition<typeof parameters> {
   public readonly exposure = "model-only";
   public readonly name = MinionPromptTool.TOOL_NAME;
   public readonly label = "Prompt minion";
-  public readonly description =
-    "Send another prompt to an existing minion.";
+  public readonly description = "Send another prompt to an existing minion.";
 
   public readonly parameters = parameters;
 
@@ -59,4 +55,3 @@ export class MinionPromptTool implements ToolDefinition<typeof parameters> {
     return run.asToolResult();
   }
 }
-

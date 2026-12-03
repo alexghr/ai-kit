@@ -3,10 +3,7 @@ import {
   AgentToolResult,
   AgentToolUpdateCallback,
 } from "@earendil-works/pi-agent-core";
-import {
-  ExtensionToolContext,
-  ToolDefinition
-} from "@earendil-works/pi-coding-agent";
+import { ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Minion } from "../minion";
 
@@ -61,8 +58,7 @@ export class MinionStatusTool implements ToolDefinition<typeof parameters> {
 
     return {
       content: [{ type: "text", text: `Minion ${args.id} has not run yet.` }],
-      details: {}
-    }
+      details: {},
+    };
   }
 }
-

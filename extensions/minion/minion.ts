@@ -108,12 +108,15 @@ export class MinionRun {
 
   asToolResult(): MinionResult {
     if (this.result) {
-      const status = this.result.status === "fulfilled" ? this.result.value.status : this.result.status;
+      const status =
+        this.result.status === "fulfilled" ? this.result.value.status : this.result.status;
       return {
         content: [
           this.#text(
             mapOf("Result status", status),
-            this.result.status === "fulfilled" ? this.result.value.text : String(this.result.reason ?? "No error message")
+            this.result.status === "fulfilled"
+              ? this.result.value.text
+              : String(this.result.reason ?? "No error message"),
           ),
         ],
         isError: status === "rejected" || status === "truncated",
@@ -161,7 +164,7 @@ export class MinionRun {
     return this.#result;
   }
 
-  #text(meta: Map<String, string>, ...parts: string[]): TextContent {
+  #text(meta: Map<string, string>, ...parts: string[]): TextContent {
     let text = [
       `Minion ID: ${this.#minionId}`,
       `Minion status: ${this.isRunning ? "running" : "idle"}`,
