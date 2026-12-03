@@ -19,6 +19,16 @@ export class MinionRegistry {
     return this.#minions.get(id);
   }
 
+  async destroyMinion(id: string): Promise<void> {
+    const minion = this.#minions.get(id);
+    if (!minion) {
+      throw new Error(`Minion ${id} not found.`);
+    }
+
+    this.#minions.delete(id);
+    await minion.dispose();
+  }
+
   async dispose(): Promise<void> {
     const minions = [...this.#minions.values()];
     this.#minions.clear();

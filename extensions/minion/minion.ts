@@ -61,6 +61,7 @@ export class Minion {
   }
 
   dispose(): Promise<void> {
+    this.#activeRun?.markDestroyed();
     return (this.#disposePromise ??= disposeAgentSession(
       this.#session,
       this.#session.modelRuntime,
@@ -81,7 +82,11 @@ export class Minion {
 
     const reply = this.#lastAssistantMessage as AssistantMessage | undefined;
     if (this.#abortRequested || reply?.stopReason === "aborted") {
-      return { status: "cancelled", text: "Run cancelled. Use minion_prompt to continue." };
+      if (this.#disposePromise) {
+        return { status: "cancelled", text: "Run cancelled. Minion has been destroyed." };
+      } else {
+        return { status: "cancelled", text: "Run cancelled. Use minion_prompt to continue." };
+      }
     }
     if (reply?.stopReason === "error") {
       throw new Error(reply.errorMessage ?? `Minion run ${reply.stopReason}.`);
@@ -111,6 +116,7 @@ export class MinionRun {
   #promise: Promise<void>;
   #result: PromiseSettledResult<MinionReply> | undefined;
   #progress: ReportProgressTool;
+  #destroyed = false;
 
   constructor(minionId: string, progress: ReportProgressTool, promise: Promise<MinionReply>) {
     this.#minionId = minionId;
@@ -158,6 +164,17 @@ export class MinionRun {
     return this.#result === undefined;
   }
 
+  markDestroyed(): void {
+    this.#destroyed = true;
+  }
+
+  get #status(): string {
+    if (this.#destroyed) {
+      return "destroyed";
+    }
+    return this.isRunning ? "running" : "idle";
+  }
+
   get promise(): Promise<void> {
     return this.#promise;
   }
@@ -179,10 +196,7 @@ export class MinionRun {
   }
 
   #text(meta: Map<string, string>, ...parts: string[]): TextContent {
-    let text = [
-      `Minion ID: ${this.#minionId}`,
-      `Minion status: ${this.isRunning ? "running" : "idle"}`,
-    ].join("\n");
+    let text = [`Minion ID: ${this.#minionId}`, `Minion status: ${this.#status}`].join("\n");
 
     for (const [key, value] of meta) {
       text += "\n";
