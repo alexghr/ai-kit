@@ -2,7 +2,10 @@
   "name": "pi-extensions",
   "private": "true",
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test pi/test/*.test.mjs",
+    "lint": "oxlint",
+    "fmt": "oxfmt --write",
+    "fmt:check": "oxfmt --check"
   },
   "devDependencies": {
     "@earendil-works/pi-agent-core": "^1.6.1",
