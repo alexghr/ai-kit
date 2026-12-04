@@ -1,0 +1,18 @@
+{
+  "turn-stats": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/turn_stats.mts",
+        "timeout": 5
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/turn_stats.mts",
+        "timeout": 5
+      }
+    ]
+  }
+}

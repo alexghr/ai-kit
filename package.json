@@ -2,7 +2,9 @@
   "name": "pi-extensions",
   "private": "true",
   "scripts": {
-    "test": "node --test pi/test/*.test.mjs",
+    "test": "node --test pi/test/*.test.mjs antigravity/test/*.test.mts",
+    "test:pi": "node --test pi/test/*.test.mjs",
+    "test:antigravity": "node --test antigravity/test/*.test.mts",
     "lint": "oxlint",
     "fmt": "oxfmt --write",
     "fmt:check": "oxfmt --check"

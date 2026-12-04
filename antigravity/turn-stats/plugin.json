@@ -1,0 +1,5 @@
+{
+  "name": "turn-stats",
+  "version": "0.1.0",
+  "description": "Tracks per-turn duration, token counts, cache hit rate, tool calls, context %, and quota deltas for Antigravity."
+}
