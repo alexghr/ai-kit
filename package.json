@@ -1,5 +1,5 @@
 {
-  "name": "pi-extensions",
+  "name": "ai-kit",
   "private": "true",
   "scripts": {
     "test": "node --test pi/test/*.test.mjs antigravity/test/*.test.mts",
